@@ -1,0 +1,4 @@
+# Copy to .dev.vars for `wrangler dev`. Never commit the real file.
+# On a deployed Worker these are secrets: `wrangler secret put WEBDAV_PASSWORD`.
+WEBDAV_USERNAME=typvia
+WEBDAV_PASSWORD=FAKE_REPLACE_WITH_A_LONG_RANDOM_PASSWORD

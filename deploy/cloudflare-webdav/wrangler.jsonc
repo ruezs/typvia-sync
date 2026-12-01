@@ -1,0 +1,9 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "typvia-webdav",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-06-01",
+  // Request bodies are sealed snippets: nothing about a request is logged.
+  "observability": { "enabled": false },
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "typvia-webdav" }],
+}

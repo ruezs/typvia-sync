@@ -1,0 +1,135 @@
+# Typvia sync server from a published image — the file a deployment host needs.
+#
+# Nothing else is required on that host: no source tree, no Go, no build. Pull
+# this one file, set TYPVIA_IMAGE in .env, start. Upgrades are `pull` + `up -d`.
+# Every TYPVIA_SYNC_* setting in .env reaches the server as well.
+#
+# Bound to loopback on purpose. Typvia clients accept https, or http only on a
+# loopback address, and never skip certificate verification — so reach it
+# either through a TLS reverse proxy on this host, or through a Cloudflare
+# Tunnel (see ../cloudflare/guide.md), never by binding this to 0.0.0.0.
+name: typvia-sync
+
+services:
+  typvia-sync:
+    image: ${TYPVIA_IMAGE:?set TYPVIA_IMAGE, e.g. ghcr.io/<owner>/typvia-sync:latest}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # A consistent copy of the database once a day, the newest 14 kept.
+      TYPVIA_SYNC_SNAPSHOT_DIR: ${TYPVIA_SYNC_SNAPSHOT_DIR:-/data/snapshots}
+    ports:
+      - '127.0.0.1:8787:8787'
+    volumes:
+      - sync-data:/data
+    # Docker keeps container logs without limit unless told otherwise.
+    logging:
+      driver: json-file
+      options:
+        max-size: 20m
+        max-file: '3'
+
+  # Uploads the daily copies to a Cloudflare R2 bucket, encrypted on this host
+  # with TYPVIA_BACKUP_PASSWORD first. Without the TYPVIA_BACKUP_* settings it
+  # only says so and waits.
+  #   docker compose run --rm backup list              the copies in the bucket
+  #   docker compose run --rm backup restore YYYYMMDD  put one back (server stopped)
+  backup:
+    image: rclone/rclone:1.76.0
+    restart: unless-stopped
+    init: true
+    environment:
+      TYPVIA_BACKUP_R2_ENDPOINT: ${TYPVIA_BACKUP_R2_ENDPOINT:-}
+      TYPVIA_BACKUP_R2_ACCESS_KEY_ID: ${TYPVIA_BACKUP_R2_ACCESS_KEY_ID:-}
+      TYPVIA_BACKUP_R2_SECRET_ACCESS_KEY: ${TYPVIA_BACKUP_R2_SECRET_ACCESS_KEY:-}
+      TYPVIA_BACKUP_R2_BUCKET: ${TYPVIA_BACKUP_R2_BUCKET:-}
+      TYPVIA_BACKUP_PASSWORD: ${TYPVIA_BACKUP_PASSWORD:-}
+    volumes:
+      # Read-write only so that a restore can put a copy back.
+      - sync-data:/data
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        data=/data
+        db=$$data/typvia-sync.db
+        snapshots=$$data/snapshots
+        idle() { echo "backup: $$1"; exec sleep 2147483647; }
+        missing=""
+        for name in TYPVIA_BACKUP_R2_ENDPOINT TYPVIA_BACKUP_R2_ACCESS_KEY_ID \
+          TYPVIA_BACKUP_R2_SECRET_ACCESS_KEY TYPVIA_BACKUP_R2_BUCKET TYPVIA_BACKUP_PASSWORD; do
+          eval "value=\$${$$name:-}"
+          [ -n "$$value" ] || missing="$$missing $$name"
+        done
+        if [ -n "$$missing" ]; then
+          [ "$$1" = run ] && idle "not set up (missing:$$missing); nothing is uploaded"
+          echo "backup: not set up (missing:$$missing)"; exit 1
+        fi
+        # Everything below is set here; no config file is read or written.
+        export RCLONE_CONFIG=
+        export RCLONE_CONFIG_R2_TYPE=s3
+        export RCLONE_CONFIG_R2_PROVIDER=Cloudflare
+        export RCLONE_CONFIG_R2_ENDPOINT="$$TYPVIA_BACKUP_R2_ENDPOINT"
+        export RCLONE_CONFIG_R2_ACCESS_KEY_ID="$$TYPVIA_BACKUP_R2_ACCESS_KEY_ID"
+        export RCLONE_CONFIG_R2_SECRET_ACCESS_KEY="$$TYPVIA_BACKUP_R2_SECRET_ACCESS_KEY"
+        # A token scoped to one bucket may not list or create buckets.
+        export RCLONE_CONFIG_R2_NO_CHECK_BUCKET=true
+        export RCLONE_CONFIG_BACKUP_TYPE=crypt
+        export RCLONE_CONFIG_BACKUP_REMOTE="r2:$$TYPVIA_BACKUP_R2_BUCKET/typvia-sync"
+        # Names stay readable (they hold only the date), contents do not.
+        export RCLONE_CONFIG_BACKUP_FILENAME_ENCRYPTION=off
+        export RCLONE_CONFIG_BACKUP_DIRECTORY_NAME_ENCRYPTION=false
+        # Read from stdin so the password never shows in a process list.
+        RCLONE_CONFIG_BACKUP_PASSWORD="$$(printf '%s' "$$TYPVIA_BACKUP_PASSWORD" | rclone obscure -)"
+        export RCLONE_CONFIG_BACKUP_PASSWORD
+        case "$$1" in
+          run)
+            echo "backup: uploading new daily copies every hour, keeping 30 days in the bucket"
+            while :; do
+              if [ -d "$$snapshots" ]; then
+                if rclone copy "$$snapshots" backup: --include 'typvia-sync-*.db' -v \
+                  && rclone delete backup: --include 'typvia-sync-*.db' --min-age 30d -v; then :
+                else echo "backup: upload failed; trying again in an hour"; fi
+              fi
+              sleep 3600
+            done ;;
+          list)
+            rclone lsl backup: --include 'typvia-sync-*.db' ;;
+          restore)
+            day="$${2:-}"
+            case "$$day" in
+              [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+              *) echo "backup: give the day as YYYYMMDD; 'list' shows which exist"; exit 1 ;;
+            esac
+            # The server keeps this file only while the database is open.
+            if [ -e "$$db-shm" ]; then
+              echo "backup: the database is still open. Run 'docker compose stop typvia-sync' first."
+              echo "backup: if it is stopped already, start and stop it once so it closes the database cleanly."
+              exit 1
+            fi
+            incoming="$$data/typvia-sync-$$day.restoring"
+            trap 'rm -f "$$incoming"' EXIT
+            rclone copyto "backup:typvia-sync-$$day.db" "$$incoming"
+            stamp="$$(date -u +%Y%m%dT%H%M%SZ)"
+            for f in "$$db" "$$db-wal"; do
+              [ ! -e "$$f" ] || mv "$$f" "$$f.before-restore-$$stamp"
+            done
+            mv "$$incoming" "$$db"
+            # The server runs as this uid and must be able to write the file.
+            chown 65532:65532 "$$db"
+            echo "backup: put back the copy of $$day; the one it replaced is typvia-sync.db.before-restore-$$stamp"
+            echo "backup: now run 'docker compose start typvia-sync'" ;;
+          *)
+            echo "backup: use run, list or restore YYYYMMDD"; exit 1 ;;
+        esac
+      - backup
+    command: [run]
+    logging:
+      driver: json-file
+      options:
+        max-size: 5m
+        max-file: '2'
+
+volumes:
+  sync-data:

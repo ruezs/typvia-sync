@@ -1,0 +1,14 @@
+{
+  "name": "typvia-webdav",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MPL-2.0",
+  "description": "A WebDAV endpoint for Typvia sync: one Cloudflare Worker over one R2 bucket.",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

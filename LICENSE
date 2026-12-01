@@ -1,0 +1,13 @@
+The parts of this repository carry different licences, each stated in full
+in its own directory:
+
+  crates/crypto/      Mozilla Public License 2.0    crates/crypto/LICENSE
+  deploy/             Mozilla Public License 2.0    deploy/LICENSE
+  apps/sync-server/   GNU Affero General Public     apps/sync-server/LICENSE
+                      License 3.0 or later
+
+The documents at the root of this repository are published for reading and
+reference. Copyright (c) 2026 ruez.
+
+The Typvia applications themselves are proprietary and are not part of this
+repository.

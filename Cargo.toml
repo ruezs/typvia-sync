@@ -1,0 +1,12 @@
+[workspace]
+resolver = "2"
+members = ["crates/crypto"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+repository = "https://github.com/ruezs/typvia-sync"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
